@@ -37,8 +37,17 @@ jobs:
           echo "Selected $image"
           if [ -z "$image" ]; then grep "system-images;android-3" /tmp/sdk-list | tail -30; exit 1; fi
           sdkmanager "platforms;android-36" "build-tools;35.0.0" "emulator" "platform-tools" "$image"
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
           echo no | avdmanager create avd -n test -k "$image" --force
+          ini=$(find "$HOME" -name test.ini -path '*/avd/test.ini' -print -quit)
+          test -f "$ini"
+          export ANDROID_AVD_HOME="$(dirname "$ini")"
+          emulator -list-avds | grep -w test
           emulator -avd test -no-window -no-audio -no-snapshot -gpu swiftshader -no-boot-anim > /tmp/emu.log 2>&1 &
+          sleep 6
+          kill -0 "$!"
+          "$ANDROID_HOME/platform-tools/adb" devices
       - name: Build old and new debug packages with a shared key
         run: |
           cp -r before/app/src/main/assets/. app/src/main/assets/
@@ -59,4 +68,4 @@ jobs:
       - if: failure()
         run: |
           tail -40 /tmp/emu.log || true
-          "$ANDROID_HOME/platform-tools/adb" logcat -d -s AndroidRuntime ES_WebView | tail -50
+          timeout 8 "$ANDROID_HOME/platform-tools/adb" logcat -d -s AndroidRuntime ES_WebView | tail -50

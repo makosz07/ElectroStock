@@ -33,7 +33,8 @@ jobs:
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$PATH"
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
           sdkmanager --list > /tmp/sdk-list
-          image=$(awk '/system-images;android-${{ matrix.api }}(\.[0-9]+)?;google_apis(_ps16k)?;x86_64 / {print $1}' /tmp/sdk-list | sort -Vu | head -1)
+          image=$(awk '/system-images;android-${{ matrix.api }}(\.[0-9]+)?;(default|google_apis_ps16k);x86_64 / {print $1}' /tmp/sdk-list | sort -Vu | head -1)
+          if [ -z "$image" ]; then image=$(awk '/system-images;android-${{ matrix.api }}(\.[0-9]+)?;google_apis;x86_64 / {print $1}' /tmp/sdk-list | sort -Vr | head -1); fi
           echo "Selected $image"
           if [ -z "$image" ]; then grep "system-images;android-3" /tmp/sdk-list | tail -30; exit 1; fi
           sdkmanager "platforms;android-36" "build-tools;35.0.0" "emulator" "platform-tools" "$image"
@@ -63,9 +64,9 @@ jobs:
           set -x
           export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
           adb start-server
-          emulator -avd test -partition-size 4096 -wipe-data -cores 2 -memory 3072 -no-window -no-audio -no-snapshot -gpu swiftshader -no-boot-anim > /tmp/emu.log 2>&1 &
+          emulator -avd test -partition-size 4096 -wipe-data -cores 2 -memory 4096 -no-window -no-audio -no-snapshot -gpu software -feature -Vulkan > /tmp/emu.log 2>&1 &
           pid=$!
-          trap 'kill "$pid" || true' EXIT
+          trap 'timeout 6 adb logcat -b crash -d | tail -50; kill "$pid" || true' EXIT
           for i in {1..75}; do
             kill -0 "$pid"
             if adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; then break; fi
@@ -80,11 +81,9 @@ jobs:
             sleep 3
           done
           adb shell getprop ro.build.version.sdk
-          adb shell cmd connectivity airplane-mode enable || echo "Offline mode unavailable"
+          adb shell wm dismiss-keyguard || true
           node tests/android-upgrade.cjs
       - if: failure()
         run: |
           tail -40 /tmp/emu.log || true
-          timeout 6 adb shell pm list packages | grep electrostock || true
-          timeout 6 adb logcat -b crash -d | tail -40 || true
-          timeout 8 "$ANDROID_HOME/platform-tools/adb" logcat -d -s AndroidRuntime ES_WebView | tail -50
+          grep -i "error" /tmp/emu.log | tail -10 || true

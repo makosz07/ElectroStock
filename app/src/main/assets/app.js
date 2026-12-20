@@ -1348,7 +1348,7 @@ function renderSettings(mc) {
 
     <div class="settings-section">
       <div class="settings-section-title">${t('accountAbout')}</div>
-      <div class="settings-row"><div><div class="settings-row-label">ElectroStock</div><div class="settings-row-sub">${t('version')} 1.0.3</div></div></div>
+      <div class="settings-row"><div><div class="settings-row-label">ElectroStock</div><div class="settings-row-sub">${t('version')} 1.0.4</div></div></div>
       <div class="settings-row"><div><div class="settings-row-label">${t('storage')}</div><div class="settings-row-sub">${t('localData')}</div></div></div>
     </div>
   `;
@@ -1569,3 +1569,19 @@ document.addEventListener('keydown', e => {
     if (!document.getElementById('loginView').classList.contains('hidden')) doAuth();
   }
 });
+
+function handleAndroidBack() {
+  const confirm = document.getElementById('appConfirmOverlay');
+  if (confirm && !confirm.classList.contains('hidden')) {
+    document.getElementById('appConfirmCancel').click();
+  } else if (!document.getElementById('modalOverlay').classList.contains('hidden')) {
+    closeModal();
+  } else if (document.getElementById('sidebar').classList.contains('open')) {
+    closeSidebar();
+  } else if (S.user && !needsProfileSetup() && (S.view !== 'all' || S.filterCat || S.filterPlat)) {
+    navigate('all');
+  } else {
+    return false;
+  }
+  return true;
+}

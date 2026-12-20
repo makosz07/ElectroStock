@@ -2,7 +2,7 @@ name: Build APK and AAB
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, "codex/api36" ]
   workflow_dispatch:
 
 jobs:
@@ -18,12 +18,12 @@ jobs:
           distribution: 'temurin'
 
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+        run: sdkmanager "platforms;android-36" "build-tools;35.0.0"
 
-      - name: Set up Gradle 8.1.1
+      - name: Set up Gradle 8.13
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.1.1'
+          gradle-version: '8.13'
 
       - name: Build test APK
         run: gradle assembleDebug
@@ -36,7 +36,7 @@ jobs:
           retention-days: 14
 
       - name: Build release AAB
-        run: gradle bundleRelease
+        run: gradle bundleRelease lintDebug
 
       - name: Upload AAB
         uses: actions/upload-artifact@v4

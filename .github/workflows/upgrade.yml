@@ -74,12 +74,17 @@ jobs:
           adb devices
           adb shell getprop sys.boot_completed | grep -q 1
           adb shell df -h /data
-          sleep 12
-          adb shell input keyevent 82
+          sleep 25
+          for i in {1..20}; do
+            if adb shell input keyevent 82 && adb shell pm path android | grep -q package; then break; fi
+            sleep 3
+          done
           adb shell getprop ro.build.version.sdk
           adb shell cmd connectivity airplane-mode enable || echo "Offline mode unavailable"
           node tests/android-upgrade.cjs
       - if: failure()
         run: |
           tail -40 /tmp/emu.log || true
+          timeout 6 adb shell pm list packages | grep electrostock || true
+          timeout 6 adb logcat -b crash -d | tail -40 || true
           timeout 8 "$ANDROID_HOME/platform-tools/adb" logcat -d -s AndroidRuntime ES_WebView | tail -50

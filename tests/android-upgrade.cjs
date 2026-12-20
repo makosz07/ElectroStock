@@ -36,18 +36,25 @@ async function connect(url) {
 const adb = (...args) => execFileSync('adb', args, {encoding:'utf8',timeout:60000}).trim();
 const pkg = 'electrostock.com.debug';
 async function launch(apk) {
-  for (let attempt=0;attempt<4;attempt++) {
+  let pid;
+  for (let attempt=0;attempt<6;attempt++) {
     try {
-      console.log(adb('install','--no-streaming','-r',apk));
-      break;
+      console.log(adb('install','--no-streaming','-r','--user','0',apk));
+      await wait(2500);
+      console.log(adb('shell','pm','path',pkg));
+      const activity = adb('shell','cmd','package','resolve-activity','--brief','--user','0',pkg).split('\n').pop();
+      console.log('Launcher', activity);
+      if (!activity.startsWith(pkg+'/')) throw Error('Package manager is not ready');
+      console.log(adb('shell','am','start','-W','--user','0','-n',activity));
+      await wait(3000);
+      pid = adb('shell','pidof',pkg);
+      if (pid) break;
     } catch (error) {
-      if (attempt===3) throw error;
-      await wait(5000);
+      console.log(error.message);
+      if (attempt===5) throw error;
+      await wait(8000);
     }
   }
-  adb('shell','am','start','-W','-n',pkg+'/electrostock.com.MainActivity');
-  await wait(1500);
-  const pid = adb('shell','pidof',pkg);
   console.log('Launched app process', pid);
   adb('forward','tcp:9222','localabstract:webview_devtools_remote_'+pid);
   for (let i=0;i<60;i++) {

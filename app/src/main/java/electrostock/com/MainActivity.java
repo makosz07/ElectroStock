@@ -1,17 +1,18 @@
 package electrostock.com;
 
 import android.annotation.SuppressLint;
-import android.app.Activity;
+import androidx.activity.ComponentActivity;
+import androidx.activity.OnBackPressedCallback;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.net.Uri;
 import android.os.Bundle;
-import android.provider.Settings;
+import android.os.Build;
 import android.view.View;
 import android.view.Window;
-import android.view.WindowManager;
+import android.view.WindowInsets;
 import android.webkit.ConsoleMessage;
-import android.webkit.GeolocationPermissions;
+import android.graphics.Insets;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
@@ -39,7 +40,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 
-public class MainActivity extends Activity {
+public class MainActivity extends ComponentActivity {
 
     private static final String TAG = "ElectroStockAds";
     private static final String PRODUCTION_REWARDED_AD_UNIT_ID =
@@ -60,12 +61,22 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         requestWindowFeature(Window.FEATURE_NO_TITLE);
-        getWindow().setFlags(
-                WindowManager.LayoutParams.FLAG_FULLSCREEN,
-                WindowManager.LayoutParams.FLAG_FULLSCREEN
-        );
-
         FrameLayout root = new FrameLayout(this);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            getWindow().setDecorFitsSystemWindows(false);
+            root.setOnApplyWindowInsetsListener((view, insets) -> {
+                Insets safe = insets.getInsets(WindowInsets.Type.systemBars()
+                        | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
+                view.setPadding(safe.left, safe.top, safe.right, safe.bottom);
+                return WindowInsets.CONSUMED;
+            });
+        }
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                handleBack();
+            }
+        });
 
         webView = new WebView(this);
         root.addView(webView, new FrameLayout.LayoutParams(
@@ -86,10 +97,10 @@ public class MainActivity extends Activity {
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
-        settings.setDatabaseEnabled(true);
-        settings.setAllowFileAccess(true);
-        settings.setAllowFileAccessFromFileURLs(true);
-        settings.setAllowUniversalAccessFromFileURLs(true);
+        settings.setAllowContentAccess(false);
+        settings.setAllowFileAccess(false);
+        settings.setAllowFileAccessFromFileURLs(false);
+        settings.setAllowUniversalAccessFromFileURLs(false);
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
         settings.setUseWideViewPort(true);
         settings.setLoadWithOverviewMode(true);
@@ -115,11 +126,6 @@ public class MainActivity extends Activity {
                 return true;
             }
 
-            @Override
-            public void onGeolocationPermissionsShowPrompt(String origin,
-                    GeolocationPermissions.Callback callback) {
-                callback.invoke(origin, true, false);
-            }
         });
 
         webView.setWebViewClient(new WebViewClient() {
@@ -135,7 +141,7 @@ public class MainActivity extends Activity {
                     }
                     return true;
                 }
-                return false;
+                return !"file:///android_asset/index.html".equals(uri.toString());
             }
 
             @Override
@@ -313,14 +319,17 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        String payload = pendingExportJson;
+        if (requestCode == REQ_CREATE_JSON) pendingExportJson = "";
         if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
         try {
             if (requestCode == REQ_CREATE_JSON) {
+                if (payload.isEmpty()) throw new java.io.IOException("No pending export");
                 try (OutputStream out = getContentResolver().openOutputStream(uri)) {
-                    if (out != null) out.write(pendingExportJson.getBytes(StandardCharsets.UTF_8));
+                    if (out == null) throw new java.io.IOException("Cannot open output");
+                    out.write(payload.getBytes(StandardCharsets.UTF_8));
                 }
-                pendingExportJson = "";
                 runJs("window.nativeExportDone && window.nativeExportDone(true)");
             } else if (requestCode == REQ_OPEN_JSON) {
                 String json = readAll(uri);
@@ -344,7 +353,9 @@ public class MainActivity extends Activity {
     }
 
     private void runJs(String js) {
-        if (webView != null) webView.post(() -> webView.evaluateJavascript(js, null));
+        if (webView != null) webView.post(() -> {
+            if (webView != null && !isDestroyed()) webView.evaluateJavascript(js, null);
+        });
     }
 
     private String jsString(String s) {
@@ -367,10 +378,17 @@ public class MainActivity extends Activity {
         return b.toString();
     }
 
-    @Override
-    public void onBackPressed() {
-        if (webView != null && webView.canGoBack()) webView.goBack();
-        else super.onBackPressed();
+    private void handleBack() {
+        if (webView == null) {
+            finish();
+            return;
+        }
+        webView.evaluateJavascript("typeof handleAndroidBack === 'function' && handleAndroidBack()", handled -> {
+            if (!"true".equals(handled) && !isDestroyed()) {
+                if (webView != null && webView.canGoBack()) webView.goBack();
+                else moveTaskToBack(true);
+            }
+        });
     }
 
     @Override
@@ -390,7 +408,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        if (webView != null) { webView.stopLoading(); webView.destroy(); }
+        if (webView != null) { webView.stopLoading(); webView.destroy(); webView = null; }
         super.onDestroy();
     }
 }

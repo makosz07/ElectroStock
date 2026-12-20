@@ -1,0 +1,90 @@
+name: Check Android upgrade
+on:
+  workflow_dispatch:
+  push:
+    branches: [ "codex/api36" ]
+jobs:
+  upgrade:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [36, 37]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with:
+          ref: d3f82956a6ddfc4afe3ed1757530b031886ecc83
+          path: before
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v5
+        with:
+          java-version: '17'
+          distribution: temurin
+      - uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: '8.13'
+      - name: Prepare clean Android emulator
+        run: |
+          sudo setfacl -m u:"$(whoami)":rw /dev/kvm
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          sdkmanager --list > /tmp/sdk-list
+          image=$(awk '/system-images;android-${{ matrix.api }}(\.[0-9]+)?;default;x86_64 / {print $1}' /tmp/sdk-list | sort -Vu | head -1)
+          if [ -z "$image" ]; then image=$(awk '/system-images;android-${{ matrix.api }}(\.[0-9]+)?;google_apis;x86_64 / {print $1}' /tmp/sdk-list | sort -Vr | head -1); fi
+          grep -E 'system-images;android-${{ matrix.api }}(\.[0-9]+)?;.*;x86_64 ' /tmp/sdk-list
+          echo "Selected $image"
+          if [ -z "$image" ]; then grep "system-images;android-3" /tmp/sdk-list | tail -30; exit 1; fi
+          sdkmanager "platforms;android-36" "build-tools;35.0.0" "emulator" "platform-tools" "$image"
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | avdmanager create avd --device pixel_4 -n test -k "$image" --force
+          ini=$(find "$HOME" -name test.ini -path '*/avd/test.ini' -print -quit)
+          test -f "$ini"
+          export ANDROID_AVD_HOME="$(dirname "$ini")"
+          config="$ANDROID_AVD_HOME/test.avd/config.ini"
+          sed -i '/^disk.dataPartition.size/d' "$config"
+          echo 'disk.dataPartition.size=6144M' >> "$config"
+          emulator -list-avds | grep -w test
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+      - name: Build old and new debug packages with a shared key
+        run: |
+          cp -r before/app/src/main/assets/. app/src/main/assets/
+          cp before/app/src/main/java/electrostock/com/MainActivity.java app/src/main/java/electrostock/com/
+          sed -i 's/versionCode 5/versionCode 4/;s/1\.0\.4/1.0.3/;s/targetSdkVersion 36/targetSdkVersion 35/' app/build.gradle
+          gradle assembleDebug || (sleep 8 && gradle assembleDebug)
+          cp app/build/outputs/apk/debug/app-debug.apk previous.apk
+          git restore app
+          gradle assembleDebug || (sleep 8 && gradle assembleDebug)
+      - name: Verify upgrade and back gesture
+        run: |
+          gradle --stop
+          set -x
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          adb start-server
+          emulator -avd test -partition-size 6144 -wipe-data -cores 2 -memory 4096 -no-window -no-audio -no-snapshot -gpu software -feature -Vulkan > /tmp/emu.log 2>&1 &
+          pid=$!
+          trap 'timeout 6 adb logcat -b crash -d | tail -50; kill "$pid" || true' EXIT
+          for i in {1..75}; do
+            kill -0 "$pid"
+            if adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; then break; fi
+            sleep 3
+          done
+          adb devices
+          adb shell getprop sys.boot_completed | grep -q 1
+          adb shell df -h /data
+          sleep 25
+          for i in {1..20}; do
+            if adb shell input keyevent 82 && adb shell pm path android | grep -q package; then break; fi
+            sleep 3
+          done
+          adb shell getprop ro.build.version.sdk
+          adb shell wm dismiss-keyguard || true
+          node tests/android-upgrade.cjs
+      - if: failure()
+        run: |
+          tail -40 /tmp/emu.log || true
+          grep -i "error" /tmp/emu.log | tail -10 || true

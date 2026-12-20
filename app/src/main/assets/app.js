@@ -42,7 +42,7 @@ const LANGS = {
     adjust:'Koryguj stan', stockIn:'Przyjęcie', stockOut:'Wydanie',
     setStock:'Ustaw ilość', history:'Historia', logEmpty:'Brak historii',
     logout:'Wyloguj', manage:'Zarządzaj', all:'Wszystkie',
-    exportOk:'Eksport gotowy', importOk:'Import zakończony', importErr:'Błąd importu',
+    replaceBackup:'Zastąpić bieżący magazyn i historię danymi z kopii? Liczba pozycji', exportOk:'Eksport gotowy', importOk:'Import zakończony', importErr:'Błąd importu',
     catManager:'Zarządzaj kategoriami', platManager:'Zarządzaj platformami',
     language:'Język', themeLabel:'Motyw', dark:'Ciemny', light:'Jasny',
     deleteConfirm:'Czy na pewno usunąć', cannotUndo:'Tej operacji nie można cofnąć.',
@@ -76,7 +76,7 @@ const LANGS = {
     adjust:'Adjust stock', stockIn:'Stock in', stockOut:'Stock out',
     setStock:'Set quantity', history:'History', logEmpty:'No history',
     logout:'Log out', manage:'Manage', all:'All',
-    exportOk:'Export ready', importOk:'Import complete', importErr:'Import error',
+    replaceBackup:'Replace current inventory and history with the backup? Item count', exportOk:'Export ready', importOk:'Import complete', importErr:'Import error',
     catManager:'Manage categories', platManager:'Manage platforms',
     language:'Language', themeLabel:'Theme', dark:'Dark', light:'Light',
     deleteConfirm:'Really delete', cannotUndo:'This action cannot be undone.',
@@ -110,7 +110,7 @@ const LANGS = {
     adjust:'Ajustar stock', stockIn:'Entrada', stockOut:'Salida',
     setStock:'Establecer cantidad', history:'Historial', logEmpty:'Sin historial',
     logout:'Cerrar sesión', manage:'Gestionar', all:'Todas',
-    export:'Exportar', import:'Importar', exportOk:'Exportación lista', importOk:'Importación completa', importErr:'Error de importación',
+    export:'Exportar', import:'Importar', replaceBackup:'¿Reemplazar el inventario y el historial con la copia? Número de artículos', exportOk:'Exportación lista', importOk:'Importación completa', importErr:'Error de importación',
     catManager:'Gestionar categorías', platManager:'Gestionar plataformas',
     language:'Idioma', themeLabel:'Tema', dark:'Oscuro', light:'Claro',
     deleteConfirm:'¿Seguro que quieres eliminar', cannotUndo:'Esta operación no se puede deshacer.',
@@ -398,10 +398,11 @@ function showProfileSetup(index=0) {
 
 async function selectProfile(profile) {
   profile = PROFILE_ORDER.includes(profile) ? profile : 'electronics';
-  await updateUserSettings(S.user.username, { stockProfile: profile, profileSetupDone: true });
+
   if (profile !== 'blank') {
     await seedDefaults(S.user.username, profile);
   }
+  await updateUserSettings(S.user.username, { stockProfile: profile, profileSetupDone: true, platformFix20260518: true });
   S.user = await getUser(S.user.username);
   await renderSidebar();
   navigate('all');
@@ -528,7 +529,7 @@ async function applyCatalogPatch() {
   }
 
   if (typeof ensureProfileCatalog === 'function') {
-    await ensureProfileCatalog(S.user.username, profile);
+    await ensureProfileCatalog(S.user.username, profile, {repairOnly:true});
   }
 
   await updateUserSettings(S.user.username, { platformFix20260518: true });
@@ -608,12 +609,16 @@ async function renderPlatformList() {
 
 function filterByCategory(id) {
   S.filterCat = id; S.filterPlat = null; S.view = 'all';
+  S.searchQuery = '';
+  document.getElementById('topbarTitle').textContent = 'ElectroStock';
   closeSidebar();
   renderSidebar();
   renderPartsList();
 }
 function filterByPlatform(id) {
   S.filterPlat = id; S.filterCat = null; S.view = 'all';
+  S.searchQuery = '';
+  document.getElementById('topbarTitle').textContent = 'ElectroStock';
   closeSidebar();
   renderSidebar();
   renderPartsList();
@@ -624,6 +629,7 @@ function filterByPlatform(id) {
 // ═══════════════════════════════════════════
 function navigate(view) {
   S.view = view;
+  if (view !== 'search') S.searchQuery = '';
   if (view === 'all') {
     S.filterCat = null; S.filterPlat = null; S.searchQuery = '';
   } else if (view !== 'low') {
@@ -643,7 +649,18 @@ function navigate(view) {
 // ═══════════════════════════════════════════
 //  PARTS LIST
 // ═══════════════════════════════════════════
+let renderToken = 0;
+function platformLookup(rows) {
+  const map = new Map(rows.map(p => [String(p.id), p]));
+  for (const p of rows) map.set(p.name, p);
+  return value => map.get(String(value));
+}
+
 async function renderPartsList(container) {
+  if (!container && S.view === 'search') return doSearch(S.searchQuery);
+  if (!container && S.view === 'settings') return renderSettings();
+  const token = ++renderToken;
+  const stale = () => token !== renderToken || !['all','low'].includes(S.view) || !S.user;
   const mc = container || document.getElementById('mainContent');
   mc.innerHTML = '<div class="empty-state"><div class="empty-icon">⏳</div></div>';
 
@@ -654,6 +671,7 @@ async function renderPartsList(container) {
   if (S.searchQuery) filters.q = S.searchQuery;
 
   const parts = await getParts(S.user.username, filters);
+  if (stale()) return;
   const stats = getStatsFromParts(parts);
 
   mc.innerHTML = '';
@@ -678,6 +696,7 @@ async function renderPartsList(container) {
       const name = await getPlatformName(S.filterPlat);
       af.innerHTML += `<span class="filter-chip">▣ ${esc(name)} <button onclick="filterByPlatform(null)">✕</button></span>`;
     }
+    if (stale()) return;
     mc.appendChild(af);
   }
 
@@ -692,7 +711,8 @@ async function renderPartsList(container) {
   }
 
   const cats = Object.fromEntries((await getCategories(S.user.username)).map(c=>[c.name,c]));
-  const plats = Object.fromEntries((await getPlatforms(S.user.username)).map(p=>[p.id,p]));
+  const findPlatform = platformLookup(await getPlatforms(S.user.username));
+  if (stale()) return;
 
   const grid = makeEl('div', 'parts-grid');
   for (const p of parts) {
@@ -700,8 +720,8 @@ async function renderPartsList(container) {
                      : (p.minQty>0 && p.quantity<=p.minQty) ? 'warn' : '';
     const catIcon = cats[p.category]?.icon || '📦';
     const platTags = (p.platforms||[]).map(pid => {
-      const pl = plats[pid];
-      return pl ? `<span class="tag platform" style="border-color:${pl.color}40;color:${pl.color}">${esc(pl.name)}</span>` : '';
+      const pl = findPlatform(pid);
+      return pl ? `<span class="tag platform" style="border-color:${pl.color}40;color:${pl.color}">${esc(trPlatformName(pl.name))}</span>` : '';
     }).join('');
 
     const card = makeEl('div', 'part-card');
@@ -774,8 +794,8 @@ async function openPartDetail(id) {
   if (!part) return;
 
   const stockClass = (part.minQty>0 && part.quantity<=0) ? ' low' : '';
-  const platMap = Object.fromEntries(plats.map(p=>[p.id,p]));
-  const platTags = (part.platforms||[]).map(pid=>platMap[pid]?.name||'').filter(Boolean).join(', ');
+  const findPlatform = platformLookup(plats);
+  const platTags = (part.platforms||[]).map(findPlatform).filter(Boolean).map(p=>trPlatformName(p.name)).join(', ');
 
   const body = `
     <div class="detail-section">
@@ -786,7 +806,7 @@ async function openPartDetail(id) {
       <div class="stock-controls">
         <button class="stock-btn" onclick="quickAdjust(${id}, -10)">−10</button>
         <button class="stock-btn" onclick="quickAdjust(${id}, -1)">−1</button>
-        <input class="input stock-input" type="number" id="qtyInput" value="${part.quantity}" min="0">
+        <input class="input stock-input" type="number" id="qtyInput" required step="any" value="${part.quantity}" min="0">
         <button class="stock-btn" onclick="quickAdjust(${id}, 1)">+1</button>
         <button class="stock-btn" onclick="quickAdjust(${id}, 10)">+10</button>
       </div>
@@ -803,7 +823,7 @@ async function openPartDetail(id) {
     ${part.minQty>0 ? `<div class="detail-row"><div class="detail-label">Min</div><div class="detail-value">${part.minQty} ${esc(trUnit(part.unit||'szt.'))}</div></div>` : ''}
     ${part.price>0  ? `<div class="detail-row"><div class="detail-label">${t('price')}</div><div class="detail-value">${part.price} ${esc(part.currency||'PLN')}</div></div>` : ''}
     ${part.notes    ? `<div class="detail-row"><div class="detail-label">${t('notes')}</div><div class="detail-value">${esc(part.notes)}</div></div>` : ''}
-    ${part.datasheet? `<div class="detail-row"><div class="detail-label">Datasheet</div><div class="detail-value"><a href="${esc(part.datasheet)}" target="_blank" style="color:var(--info)">↗ otwórz</a></div></div>` : ''}
+    ${/^https?:\/\//i.test(part.datasheet)? `<div class="detail-row"><div class="detail-label">Datasheet</div><div class="detail-value"><a href="${esc(part.datasheet)}" target="_blank" style="color:var(--info)">↗ otwórz</a></div></div>` : ''}
   `;
 
   const footer = `
@@ -812,19 +832,24 @@ async function openPartDetail(id) {
     <button class="btn btn-danger"    onclick="confirmDeletePart(${id})">🗑</button>
   `;
 
-  showModal(esc(part.name), body, footer);
+  showModal(part.name, body, footer);
 }
 
 async function quickAdjust(id, delta) {
+  const input = document.getElementById('qtyInput');
   const newQty = await adjustQty(id, delta);
-  document.getElementById('qtyInput').value = newQty;
-  const stockEl = document.querySelector('.detail-stock');
-  if (stockEl) { stockEl.textContent = newQty; }
+  if (input && input.isConnected && newQty != null) {
+    input.value = newQty;
+    const stock = document.querySelector('.detail-stock');
+    if (stock) stock.firstChild.textContent = newQty + ' ';
+  }
   await renderPartsList();
 }
 
 async function applyQtyInput(id) {
-  const val = parseInt(document.getElementById('qtyInput')?.value) || 0;
+  const input = document.getElementById('qtyInput');
+  if (!input || !input.reportValidity()) return;
+  const val = input.valueAsNumber;
   await setQty(id, val);
   closeModal();
   await renderPartsList();
@@ -862,7 +887,7 @@ async function openPartForm(id) {
   const part = id ? await getPartById(id) : null;
 
   const catOpts = cats.sort((a,b)=>a.name.localeCompare(b.name)).map(c=>
-    `<option value="${esc(c.name)}" ${part?.category===c.name?'selected':''}>${esc(c.icon)} ${esc(trCategoryName(c.name))}</option>`
+    `<option data-icon="${esc(c.icon)}" value="${esc(c.name)}" ${part?.category===c.name?'selected':''}>${esc(c.icon)} ${esc(trCategoryName(c.name))}</option>`
   ).join('');
 
   const partPlatforms = (part?.platforms || []).map(x => String(x));
@@ -899,14 +924,14 @@ async function openPartForm(id) {
 
     <div class="section-divider">${t('quantity')} / ${t('unit')}</div>
     <div class="input-row">
-      <input class="input" type="number" id="pf_quantity" placeholder="0" value="${part?.quantity||0}" min="0">
+      <input class="input" type="number" id="pf_quantity" step="any" placeholder="0" value="${part?.quantity||0}" min="0">
       <input class="input" id="pf_unit" placeholder="szt." value="${esc(part?.unit||'szt.')}" style="flex:0 0 80px">
     </div>
 
     <div class="section-divider">${t('minQty')} / ${t('maxQty')}</div>
     <div class="input-row">
-      <input class="input" type="number" id="pf_minQty" placeholder="0" value="${part?.minQty||0}" min="0">
-      <input class="input" type="number" id="pf_maxQty" placeholder="0" value="${part?.maxQty||0}" min="0">
+      <input class="input" type="number" id="pf_minQty" step="any" placeholder="0" value="${part?.minQty||0}" min="0">
+      <input class="input" type="number" id="pf_maxQty" step="any" placeholder="0" value="${part?.maxQty||0}" min="0">
     </div>
 
     <div class="section-divider">📍 ${t('location')}</div>
@@ -939,7 +964,8 @@ async function openPartForm(id) {
 function selectIcon(el, icon) {
   document.querySelectorAll('.icon-opt').forEach(e => e.classList.remove('selected'));
   el.classList.add('selected');
-  document.getElementById('pf_icon').value = icon;
+  const field = document.querySelector('#modalBody input[type=hidden]');
+  if (field) field.value = icon;
 }
 
 async function savePart(id) {
@@ -947,11 +973,13 @@ async function savePart(id) {
   const name = get('pf_name')?.value.trim();
   if (!name) { showToast(t('fillFields'), 'error'); return; }
 
+  for (const field of document.querySelectorAll('#modalBody input[type=number]')) {
+    if (!field.checkValidity()) { field.reportValidity(); return; }
+  }
   const platBoxes = document.querySelectorAll('#modalBody input[type=checkbox]');
   const selectedPlats = Array.from(platBoxes).filter(cb=>cb.checked).map(cb=>cb.value);
   const selectedCategory = get('pf_category')?.value || '';
-  const cats = await getCategories(S.user.username);
-  const catIcon = cats.find(c => c.name === selectedCategory)?.icon || '📦';
+  const catIcon = get('pf_category')?.selectedOptions[0]?.dataset.icon || '📦';
   const selectedIcon = get('pf_icon')?.value || catIcon;
 
   const data = {
@@ -990,10 +1018,10 @@ async function openHistory(id) {
     const d = new Date(e.at);
     const dt = `${d.toLocaleDateString()} ${d.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})}`;
     const meta = e.meta?.delta ? ` (${e.meta.delta>0?'+':''}${e.meta.delta})` : e.meta?.prev!=null ? ` ${e.meta.prev}→${e.meta.next}` : '';
-    return `<div class="manager-item"><div class="manager-item-name">${actions[e.action]||e.action}${meta}</div><div style="font-size:11px;color:var(--sub)">${dt}</div></div>`;
+    return `<div class="manager-item"><div class="manager-item-name">${esc(actions[e.action]||e.action)}${esc(meta)}</div><div style="font-size:11px;color:var(--sub)">${dt}</div></div>`;
   }).join('') || `<div style="color:var(--sub);text-align:center;padding:24px">${t('logEmpty')}</div>`;
 
-  showModal(t('partHistory') + ': ' + esc(part?.name||''), `<div class="manager-list">${rows}</div>`, `<button class="btn btn-secondary w100" onclick="closeModal()">${t('close')}</button>`);
+  showModal(t('partHistory') + ': ' + (part?.name||''), `<div class="manager-list">${rows}</div>`, `<button class="btn btn-secondary w100" onclick="closeModal()">${t('close')}</button>`);
 }
 
 // ═══════════════════════════════════════════
@@ -1016,7 +1044,8 @@ async function doSearch(q) {
   const el = document.getElementById('searchResults');
   if (!el) return;
   if (!q.trim()) { el.innerHTML = `<div class="empty-state"><div class="empty-icon">🔍</div><div class="empty-sub">${t('noSearch')}</div></div>`; return; }
-  const parts = await getParts(S.user.username, { q });
+  const parts = await getParts(S.user.username, { q:q.trim() });
+  if (q !== S.searchQuery) return;
   if (parts.length === 0) { el.innerHTML = `<div class="empty-state"><div class="empty-sub">${t('noResults')}</div></div>`; return; }
   const cats = Object.fromEntries((await getCategories(S.user.username)).map(c=>[c.name,c]));
   const grid = makeEl('div','parts-grid');
@@ -1027,6 +1056,7 @@ async function doSearch(q) {
     card.onclick = () => openPartDetail(p.id);
     grid.appendChild(card);
   }
+  if (q !== S.searchQuery) return;
   el.innerHTML = ''; el.appendChild(grid);
 }
 function openSearch() { navigate('search'); }
@@ -1043,8 +1073,8 @@ async function openCategoryManager() {
        <div style="font-size:20px">${esc(c.icon)}</div>
        <div class="manager-item-name">${esc(c.name)}</div>
        <div class="manager-item-actions">
-         <button class="btn btn-secondary btn-sm" onclick="editCategoryDlg(${c.id},'${esc(c.name)}','${esc(c.icon)}')">✏️</button>
-         <button class="btn btn-danger btn-sm"    onclick="deleteCategoryConfirm(${c.id},'${esc(c.name)}')">🗑</button>
+         <button class="btn btn-secondary btn-sm" onclick="editCategoryDlg(${c.id},${esc(JSON.stringify(c.name))},${esc(JSON.stringify(c.icon))})">✏️</button>
+         <button class="btn btn-danger btn-sm"    onclick="deleteCategoryConfirm(${c.id},${esc(JSON.stringify(c.name))})">🗑</button>
        </div>
      </div>`
   ).join('');
@@ -1155,8 +1185,8 @@ async function openPlatformManager() {
        <div style="width:14px;height:14px;border-radius:50%;background:${p.color};flex-shrink:0"></div>
        <div class="manager-item-name">${esc(trPlatformName(p.name))}</div>
        <div class="manager-item-actions">
-         <button class="btn btn-secondary btn-sm" onclick="editPlatformDlg(${p.id},'${esc(p.name)}','${esc(p.color)}')">✏️</button>
-         <button class="btn btn-danger btn-sm"    onclick="deletePlatformConfirm(${p.id},'${esc(p.name)}')">🗑</button>
+         <button class="btn btn-secondary btn-sm" onclick="editPlatformDlg(${p.id},${esc(JSON.stringify(p.name))},${esc(JSON.stringify(p.color))})">✏️</button>
+         <button class="btn btn-danger btn-sm"    onclick="deletePlatformConfirm(${p.id},${esc(JSON.stringify(p.name))})">🗑</button>
        </div>
      </div>`
   ).join('');
@@ -1252,8 +1282,9 @@ function showAppConfirm(message, onConfirm, danger = true) {
   cancel.onclick = close;
   overlay.onclick = (e) => { if (e.target === overlay) close(); };
   ok.onclick = async () => {
-    await onConfirm();
     close();
+    try { await onConfirm(); }
+    catch (error) { console.error(error); showToast(t('error'), 'error'); }
   };
 
   overlay.classList.remove('hidden');
@@ -1348,7 +1379,7 @@ function renderSettings(mc) {
 
     <div class="settings-section">
       <div class="settings-section-title">${t('accountAbout')}</div>
-      <div class="settings-row"><div><div class="settings-row-label">ElectroStock</div><div class="settings-row-sub">${t('version')} 1.0.3</div></div></div>
+      <div class="settings-row"><div><div class="settings-row-label">ElectroStock</div><div class="settings-row-sub">${t('version')} 1.0.4</div></div></div>
       <div class="settings-row"><div><div class="settings-row-label">${t('storage')}</div><div class="settings-row-sub">${t('localData')}</div></div></div>
     </div>
   `;
@@ -1501,10 +1532,19 @@ function startImport() {
 async function handleImportedJson(text) {
   try {
     const data = JSON.parse(text);
-    await importUserData(S.user.username, data);
-    await renderSidebar();
-    await renderPartsList();
-    showToast(t('importOk'), 'success');
+    validateBackup(data);
+    const username = S.user.username;
+    showAppConfirm(t('replaceBackup') + ': ' + data.parts.length, async () => {
+      if (username !== S.user?.username) return;
+      try {
+        await importUserData(username, data);
+        navigate('all');
+        showToast(t('importOk'), 'success');
+      } catch (error) {
+        console.error(error);
+        showToast(t('importErr'), 'error');
+      }
+    });
   } catch (e) {
     console.error(e);
     showToast(t('importErr'), 'error');
@@ -1569,3 +1609,19 @@ document.addEventListener('keydown', e => {
     if (!document.getElementById('loginView').classList.contains('hidden')) doAuth();
   }
 });
+
+function handleAndroidBack() {
+  const confirm = document.getElementById('appConfirmOverlay');
+  if (confirm && !confirm.classList.contains('hidden')) {
+    document.getElementById('appConfirmCancel').click();
+  } else if (!document.getElementById('modalOverlay').classList.contains('hidden')) {
+    closeModal();
+  } else if (document.getElementById('sidebar').classList.contains('open')) {
+    closeSidebar();
+  } else if (S.user && !needsProfileSetup() && (S.view !== 'all' || S.filterCat || S.filterPlat)) {
+    navigate('all');
+  } else {
+    return false;
+  }
+  return true;
+}

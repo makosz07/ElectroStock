@@ -36,8 +36,17 @@ async function connect(url) {
 const adb = (...args) => execFileSync('adb', args, {encoding:'utf8',timeout:60000}).trim();
 const pkg = 'electrostock.com.debug';
 async function launch(apk) {
-  console.log(adb('install','-r',apk));
+  for (let attempt=0;attempt<4;attempt++) {
+    try {
+      console.log(adb('install','--no-streaming','-r',apk));
+      break;
+    } catch (error) {
+      if (attempt===3) throw error;
+      await wait(5000);
+    }
+  }
   adb('shell','am','start','-W','-n',pkg+'/electrostock.com.MainActivity');
+  await wait(1500);
   const pid = adb('shell','pidof',pkg);
   console.log('Launched app process', pid);
   adb('forward','tcp:9222','localabstract:webview_devtools_remote_'+pid);

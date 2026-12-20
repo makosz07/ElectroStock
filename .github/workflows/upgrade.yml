@@ -31,8 +31,12 @@ jobs:
         run: |
           sudo setfacl -m u:"$(whoami)":rw /dev/kvm
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$PATH"
-          image="system-images;android-${{ matrix.api }};google_apis;x86_64"
-          sdkmanager "platforms;android-36" "build-tools;35.0.0" "emulator" "$image"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          sdkmanager --list > /tmp/sdk-list
+          image=$(awk '/system-images;android-${{ matrix.api }}(\.[0-9]+)?;google_apis(_ps16k)?;x86_64 / {print $1}' /tmp/sdk-list | sort -Vu | head -1)
+          echo "Selected $image"
+          if [ -z "$image" ]; then grep "system-images;android-3" /tmp/sdk-list | tail -30; exit 1; fi
+          sdkmanager "platforms;android-36" "build-tools;35.0.0" "emulator" "platform-tools" "$image"
           echo no | avdmanager create avd -n test -k "$image" --force
           emulator -avd test -no-window -no-audio -no-snapshot -gpu swiftshader -no-boot-anim > /tmp/emu.log 2>&1 &
       - name: Build old and new debug packages with a shared key
@@ -48,10 +52,11 @@ jobs:
         run: |
           timeout 180 bash -c 'until adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; do sleep 2; done'
           adb shell input keyevent 82
+          adb shell getprop ro.build.version.sdk
           adb shell svc wifi disable
           adb shell svc data disable
           node tests/android-upgrade.cjs
       - if: failure()
         run: |
           tail -40 /tmp/emu.log || true
-          adb logcat -d -s AndroidRuntime ES_WebView | tail -50
+          "$ANDROID_HOME/platform-tools/adb" logcat -d -s AndroidRuntime ES_WebView | tail -50

@@ -44,3 +44,10 @@ jobs:
           name: ElectroStock-AAB
           path: app/build/outputs/bundle/release/app-release.aab
           retention-days: 14
+
+  inventory:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: npm install --no-save --ignore-scripts playwright-core@1.55.0
+      - run: node tests/inventory.cjs

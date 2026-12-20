@@ -33,8 +33,9 @@ jobs:
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$PATH"
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
           sdkmanager --list > /tmp/sdk-list
-          image=$(awk '/system-images;android-${{ matrix.api }}(\.[0-9]+)?;(default|google_apis_ps16k);x86_64 / {print $1}' /tmp/sdk-list | sort -Vu | head -1)
+          image=$(awk '/system-images;android-${{ matrix.api }}(\.[0-9]+)?;default;x86_64 / {print $1}' /tmp/sdk-list | sort -Vu | head -1)
           if [ -z "$image" ]; then image=$(awk '/system-images;android-${{ matrix.api }}(\.[0-9]+)?;google_apis;x86_64 / {print $1}' /tmp/sdk-list | sort -Vr | head -1); fi
+          grep -E 'system-images;android-${{ matrix.api }}(\.[0-9]+)?;.*;x86_64 ' /tmp/sdk-list
           echo "Selected $image"
           if [ -z "$image" ]; then grep "system-images;android-3" /tmp/sdk-list | tail -30; exit 1; fi
           sdkmanager "platforms;android-36" "build-tools;35.0.0" "emulator" "platform-tools" "$image"
@@ -46,7 +47,7 @@ jobs:
           export ANDROID_AVD_HOME="$(dirname "$ini")"
           config="$ANDROID_AVD_HOME/test.avd/config.ini"
           sed -i '/^disk.dataPartition.size/d' "$config"
-          echo 'disk.dataPartition.size=4096M' >> "$config"
+          echo 'disk.dataPartition.size=6144M' >> "$config"
           emulator -list-avds | grep -w test
           echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
       - name: Build old and new debug packages with a shared key
@@ -64,7 +65,7 @@ jobs:
           set -x
           export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
           adb start-server
-          emulator -avd test -partition-size 4096 -wipe-data -cores 2 -memory 4096 -no-window -no-audio -no-snapshot -gpu software -feature -Vulkan > /tmp/emu.log 2>&1 &
+          emulator -avd test -partition-size 6144 -wipe-data -cores 2 -memory 4096 -no-window -no-audio -no-snapshot -gpu software -feature -Vulkan > /tmp/emu.log 2>&1 &
           pid=$!
           trap 'timeout 6 adb logcat -b crash -d | tail -50; kill "$pid" || true' EXIT
           for i in {1..75}; do

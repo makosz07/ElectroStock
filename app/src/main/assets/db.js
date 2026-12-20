@@ -74,28 +74,41 @@ function getByKey(store, key) {
   });
 }
 
-function putRecord(store, data) {
+function requestResult(request) {
   return new Promise((resolve, reject) => {
-    const req = tx(store, 'readwrite').objectStore(store).put(data);
-    req.onsuccess = () => resolve(req.result);
-    req.onerror   = () => reject(req.error);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
   });
+}
+
+// Only await requests on this transaction inside work, never timers or network I/O.
+async function writeTogether(stores, work) {
+  const transaction = tx(stores, 'readwrite');
+  const done = new Promise((resolve, reject) => {
+    transaction.oncomplete = resolve;
+    transaction.onabort = () => reject(transaction.error || new Error('Write aborted'));
+  });
+  try {
+    const result = await work(name => transaction.objectStore(name));
+    await done;
+    return result;
+  } catch (error) {
+    try { transaction.abort(); } catch { /* already aborted */ }
+    await done.catch(() => {});
+    throw error;
+  }
+}
+
+function putRecord(store, data) {
+  return writeTogether(store, get => requestResult(get(store).put(data)));
 }
 
 function addRecord(store, data) {
-  return new Promise((resolve, reject) => {
-    const req = tx(store, 'readwrite').objectStore(store).add(data);
-    req.onsuccess = () => resolve(req.result);
-    req.onerror   = () => reject(req.error);
-  });
+  return writeTogether(store, get => requestResult(get(store).add(data)));
 }
 
 function deleteRecord(store, key) {
-  return new Promise((resolve, reject) => {
-    const req = tx(store, 'readwrite').objectStore(store).delete(key);
-    req.onsuccess = () => resolve();
-    req.onerror   = () => reject(req.error);
-  });
+  return writeTogether(store, get => requestResult(get(store).delete(key)));
 }
 
 // ─── USERS ─────────────────────────────────
@@ -134,10 +147,8 @@ async function addCategory(username, name, icon='📦', parentId=null) {
   return addRecord('categories', { username, name, icon, parentId, createdAt: Date.now() });
 }
 
-async function updateCategory(id, name, icon) {
-  const c = await getByKey('categories', id);
-  if (!c) return;
-  return putRecord('categories', { ...c, name, icon });
+function updateCategory(id, name, icon) {
+  return updateCatalogEntry('categories', id, { name, icon });
 }
 
 async function deleteCategory(id) {
@@ -154,10 +165,28 @@ async function addPlatform(username, name, color='#ff0000') {
   return addRecord('platforms', { username, name, color, createdAt: Date.now() });
 }
 
-async function updatePlatform(id, name, color) {
-  const p = await getByKey('platforms', id);
-  if (!p) return;
-  return putRecord('platforms', { ...p, name, color });
+function updatePlatform(id, name, color) {
+  return updateCatalogEntry('platforms', id, { name, color });
+}
+
+// Parts store category and platform names. Keep them in sync on rename.
+function updateCatalogEntry(store, id, fields) {
+  return writeTogether([store, 'parts'], async get => {
+    const old = await requestResult(get(store).get(id));
+    if (!old) return;
+    get(store).put({ ...old, ...fields });
+    if (old.name === fields.name) return;
+    const parts = get('parts');
+    const rows = await requestResult(parts.index('by_user').getAll(old.username));
+    for (const part of rows) {
+      if (store === 'categories' && part.category === old.name) {
+        part.category = fields.name;
+      } else if (store === 'platforms' && part.platforms?.includes(old.name)) {
+        part.platforms = part.platforms.map(v => v === old.name ? fields.name : v);
+      } else continue;
+      parts.put(part);
+    }
+  });
 }
 
 async function deletePlatform(id) {
@@ -180,7 +209,7 @@ async function getParts(username, filters={}) {
       return list.includes(target);
     });
   }
-  if (filters.lowStock) parts = parts.filter(p => p.quantity <= (p.minQty || 0));
+  if (filters.lowStock) parts = parts.filter(p => p.minQty > 0 && p.quantity <= p.minQty);
   if (filters.q) {
     const q = filters.q.toLowerCase();
     parts = parts.filter(p =>
@@ -221,44 +250,49 @@ async function addPart(username, data) {
     createdAt:   Date.now(),
     updatedAt:   Date.now(),
   };
-  const id = await addRecord('parts', part);
-  await logAction(username, id, 'add', { qty: part.quantity });
-  return id;
+  return writeTogether(['parts','log'], async get => {
+    const id = await requestResult(get('parts').add(part));
+    get('log').add({username, partId:id, action:'add', meta:{qty:part.quantity}, at:Date.now()});
+    return id;
+  });
 }
 
-async function updatePart(id, data) {
-  const p = await getPartById(id);
-  if (!p) return;
-  const updated = { ...p, ...data, updatedAt: Date.now() };
-  updated.quantity = Number(updated.quantity) || 0;
-  updated.minQty   = Number(updated.minQty)   || 0;
-  updated.maxQty   = Number(updated.maxQty)   || 0;
-  updated.price    = Number(updated.price)    || 0;
-  await putRecord('parts', updated);
-  await logAction(p.username, id, 'edit', {});
-  return id;
+function updatePart(id, data) {
+  return writeTogether(['parts','log'], async get => {
+    const part = await requestResult(get('parts').get(id));
+    if (!part) return;
+    const updated = {...part, ...data, updatedAt:Date.now()};
+    for (const key of ['quantity','minQty','maxQty','price']) updated[key] = Number(updated[key]) || 0;
+    get('parts').put(updated);
+    get('log').add({username:part.username, partId:id, action:'edit', meta:{}, at:Date.now()});
+    return id;
+  });
 }
 
-async function adjustQty(id, delta, note='') {
-  const p = await getPartById(id);
-  if (!p) return;
-  const prev = p.quantity;
-  p.quantity = Math.max(0, p.quantity + delta);
-  p.updatedAt = Date.now();
-  await putRecord('parts', p);
-  await logAction(p.username, id, delta > 0 ? 'in' : 'out', { delta, prev, next: p.quantity, note });
-  return p.quantity;
+function changeQuantity(id, amount, relative, note) {
+  return writeTogether(['parts','log'], async get => {
+    const part = await requestResult(get('parts').get(id));
+    if (!part) return;
+    const prev = part.quantity;
+    const next = Math.max(0, relative ? prev + amount : amount);
+    if (!Number.isFinite(next)) throw new Error('Invalid quantity');
+    if (prev === next) return next;
+    const at = Date.now();
+    const meta = {prev, next, note};
+    if (relative) meta.delta = next - prev;
+    const action = relative ? (next > prev ? 'in' : 'out') : 'set';
+    get('parts').put({...part, quantity:next, updatedAt:at});
+    get('log').add({username:part.username, partId:id, action, meta, at});
+    return next;
+  });
 }
 
-async function setQty(id, qty, note='') {
-  const p = await getPartById(id);
-  if (!p) return;
-  const prev = p.quantity;
-  p.quantity = Math.max(0, Number(qty) || 0);
-  p.updatedAt = Date.now();
-  await putRecord('parts', p);
-  await logAction(p.username, id, 'set', { prev, next: p.quantity, note });
-  return p.quantity;
+function adjustQty(id, delta, note='') {
+  return changeQuantity(id, Number(delta), true, note);
+}
+
+function setQty(id, qty, note='') {
+  return changeQuantity(id, Number(qty), false, note);
 }
 
 async function deletePart(id) {
@@ -274,7 +308,7 @@ async function logAction(username, partId, action, meta={}) {
 async function getLog(username, partId=null, limit=50) {
   let entries = await getAll('log', 'by_user', username);
   if (partId) entries = entries.filter(e => e.partId === partId);
-  entries.sort((a,b) => b.at - a.at);
+  entries.sort((a,b) => b.at - a.at || b.id - a.id);
   return entries.slice(0, limit);
 }
 
@@ -312,40 +346,67 @@ async function exportUserData(username) {
   return { username, exportedAt: Date.now(), parts, categories: cats, platforms: plats, log: logs };
 }
 
-async function importUserData(username, data) {
-  // Restore backup in REPLACE mode. This prevents duplicated categories, platforms and parts.
-  const [oldParts, oldCats, oldPlats, oldLogs] = await Promise.all([
-    getAll('parts', 'by_user', username),
-    getAll('categories', 'by_user', username),
-    getAll('platforms', 'by_user', username),
-    getAll('log', 'by_user', username),
-  ]);
+const backupStores = ['categories','platforms','parts','log'];
 
-  for (const r of oldLogs) await deleteRecord('log', r.id);
-  for (const p of oldParts) await deleteRecord('parts', p.id);
-  for (const c of oldCats) await deleteRecord('categories', c.id);
-  for (const p of oldPlats) await deleteRecord('platforms', p.id);
+function validateBackup(data) {
+  const validId = id => Number.isSafeInteger(id) && id > 0;
+  const check = valid => { if (!valid) throw new Error('Invalid ElectroStock backup'); };
+  for (const store of backupStores) {
+    check(Array.isArray(data?.[store]));
+    const seen = new Set();
+    for (const row of data[store]) {
+      check(validId(row?.id) && !seen.has(row.id));
+      seen.add(row.id);
+      if (store !== 'log') check(typeof row.name === 'string' && row.name.trim());
+      if (store === 'categories') check(row.parentId == null || validId(row.parentId));
+      if (store === 'platforms') check(/^#[a-f0-9]{6}$/i.test(row.color));
+      if (store === 'parts') {
+        check(Number.isFinite(row.quantity));
+        for (const key of ['minQty','maxQty','price']) check(row[key] == null || Number.isFinite(row[key]));
+        for (const key of ['symbol','description','location','category','datasheet','unit','notes','currency','icon']) {
+          check(row[key] == null || typeof row[key] === 'string');
+        }
+        check(Array.isArray(row.platforms) && row.platforms.every(v => typeof v === 'string' || validId(v)));
+      }
+      if (store === 'log') {
+        check((row.partId == null || validId(row.partId)) && typeof row.action === 'string' && Number.isFinite(row.at));
+      }
+    }
+  }
+}
 
-  for (const c of (data.categories||[])) {
-    const { id: _id, ...rest } = c;
-    rest.username = username;
-    await addRecord('categories', rest);
-  }
-  for (const p of (data.platforms||[])) {
-    const { id: _id, ...rest } = p;
-    rest.username = username;
-    await addRecord('platforms', rest);
-  }
-  for (const p of (data.parts||[])) {
-    const { id: _id, ...rest } = p;
-    rest.username = username;
-    await addRecord('parts', rest);
-  }
-  for (const l of (data.log||[])) {
-    const { id: _id, ...rest } = l;
-    rest.username = username;
-    await addRecord('log', rest);
-  }
+function importUserData(username, data) {
+  validateBackup(data);
+  return writeTogether(backupStores, async get => {
+    for (const store of backupStores) {
+      const table = get(store);
+      const keys = await requestResult(table.index('by_user').getAllKeys(username));
+      for (const key of keys) table.delete(key);
+    }
+
+    // IDs are shared across local accounts. Allocate new keys before restoring references.
+    const ids = new Map();
+    const platforms = new Map(data.platforms.map(p => [String(p.id), p.name]));
+    const names = new Set(platforms.values());
+    for (const store of backupStores) {
+      const table = get(store);
+      const keys = new Map();
+      ids.set(store, keys);
+      await Promise.all(data[store].map(async ({id, ...row}) => {
+        row.username = username;
+        if (store === 'parts') {
+          row.platforms = row.platforms.map(v => names.has(v) ? v : platforms.get(String(v)) ?? String(v));
+        }
+        if (store === 'log') row.partId = ids.get('parts').get(row.partId) ?? null;
+        keys.set(id, await requestResult(table.add(row)));
+      }));
+      if (store === 'categories') {
+        for (const c of data.categories) {
+          if (c.parentId != null) table.put({...c, username, id:keys.get(c.id), parentId:keys.get(c.parentId) ?? null});
+        }
+      }
+    }
+  });
 }
 
 // ─── SEED DEFAULT DATA ──────────────────────

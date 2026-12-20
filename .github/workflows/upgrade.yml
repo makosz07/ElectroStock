@@ -43,6 +43,9 @@ jobs:
           ini=$(find "$HOME" -name test.ini -path '*/avd/test.ini' -print -quit)
           test -f "$ini"
           export ANDROID_AVD_HOME="$(dirname "$ini")"
+          config="$ANDROID_AVD_HOME/test.avd/config.ini"
+          sed -i '/^disk.dataPartition.size/d' "$config"
+          echo 'disk.dataPartition.size=4096M' >> "$config"
           emulator -list-avds | grep -w test
           echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
       - name: Build old and new debug packages with a shared key
@@ -59,7 +62,7 @@ jobs:
           gradle --stop
           export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
           adb start-server
-          emulator -avd test -cores 2 -memory 3072 -no-window -no-audio -no-snapshot -gpu swiftshader -no-boot-anim > /tmp/emu.log 2>&1 &
+          emulator -avd test -partition-size 4096 -wipe-data -cores 2 -memory 3072 -no-window -no-audio -no-snapshot -gpu swiftshader -no-boot-anim > /tmp/emu.log 2>&1 &
           pid=$!
           trap 'kill "$pid" || true' EXIT
           for i in {1..75}; do
@@ -69,6 +72,7 @@ jobs:
           done
           adb devices
           adb shell getprop sys.boot_completed | grep -q 1
+          adb shell df -h /data
           adb shell input keyevent 82
           adb shell getprop ro.build.version.sdk
           adb shell svc wifi disable

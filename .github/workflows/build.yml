@@ -3,6 +3,7 @@ name: Build APK and AAB
 on:
   push:
     branches: [ main, "codex/api36" ]
+    paths-ignore: [ '.github/workflows/upgrade.yml', 'tests/android-upgrade.cjs' ]
   workflow_dispatch:
 
 jobs:

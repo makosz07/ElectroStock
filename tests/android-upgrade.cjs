@@ -53,7 +53,8 @@ async function launch(apk) {
   for (let i=0;i<60;i++) {
     await wait(1000);
     try {
-      const tabs = await (await fetch('http://127.0.0.1:9222/json/list')).json();
+      const tabs = await (await fetch('http://127.0.0.1:9222/json/list', {signal:AbortSignal.timeout(3000)})).json();
+      if (i===2) console.log('WebView URLs',tabs.map(t=>t.url.split('?')[0]));
       const page = tabs.find(t=>t.url==='file:///android_asset/index.html');
       if (page) return await connect(page.webSocketDebuggerUrl.replace('localhost', '127.0.0.1'));
     } catch (error) { if (i===59) throw error; }

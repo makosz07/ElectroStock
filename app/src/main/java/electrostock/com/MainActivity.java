@@ -1,7 +1,8 @@
 package electrostock.com;
 
 import android.annotation.SuppressLint;
-import android.app.Activity;
+import androidx.activity.ComponentActivity;
+import androidx.activity.OnBackPressedCallback;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.net.Uri;
@@ -39,7 +40,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 
-public class MainActivity extends Activity {
+public class MainActivity extends ComponentActivity {
 
     private static final String TAG = "ElectroStockAds";
     private static final String PRODUCTION_REWARDED_AD_UNIT_ID =
@@ -70,10 +71,12 @@ public class MainActivity extends Activity {
                 return WindowInsets.CONSUMED;
             });
         }
-        if (Build.VERSION.SDK_INT >= 33) {
-            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
-                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::handleBack);
-        }
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                handleBack();
+            }
+        });
 
         webView = new WebView(this);
         root.addView(webView, new FrameLayout.LayoutParams(
@@ -373,11 +376,6 @@ public class MainActivity extends Activity {
         }
         b.append("'");
         return b.toString();
-    }
-
-    @Override
-    public void onBackPressed() {
-        handleBack();
     }
 
     private void handleBack() {

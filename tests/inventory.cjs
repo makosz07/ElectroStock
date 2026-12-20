@@ -76,6 +76,7 @@ const path = require('node:path');
     await page.fill('#pf_quantity','2.5');
     await page.click('#modalFooter .btn-primary');
     await page.click('.part-card');
+    await page.waitForSelector('#qtyInput');
     assert.equal(await page.textContent('#modalTitle'), 'Cable & LED');
     await page.fill('#qtyInput','3.75');
     await page.click('[onclick^="applyQtyInput"]');

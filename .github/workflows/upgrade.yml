@@ -1,0 +1,57 @@
+name: Check Android upgrade
+on:
+  workflow_dispatch:
+  push:
+    branches: [ "codex/api36" ]
+jobs:
+  upgrade:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [36, 37]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with:
+          ref: d3f82956a6ddfc4afe3ed1757530b031886ecc83
+          path: before
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v5
+        with:
+          java-version: '17'
+          distribution: temurin
+      - uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: '8.13'
+      - name: Start clean Android emulator
+        run: |
+          sudo setfacl -m u:"$(whoami)":rw /dev/kvm
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$PATH"
+          image="system-images;android-${{ matrix.api }};google_apis;x86_64"
+          sdkmanager "platforms;android-36" "build-tools;35.0.0" "emulator" "$image"
+          echo no | avdmanager create avd -n test -k "$image" --force
+          emulator -avd test -no-window -no-audio -no-snapshot -gpu swiftshader -no-boot-anim > /tmp/emu.log 2>&1 &
+      - name: Build old and new debug packages with a shared key
+        run: |
+          cp -r before/app/src/main/assets/. app/src/main/assets/
+          cp before/app/src/main/java/electrostock/com/MainActivity.java app/src/main/java/electrostock/com/
+          sed -i 's/versionCode 5/versionCode 4/;s/1\.0\.4/1.0.3/;s/targetSdkVersion 36/targetSdkVersion 35/' app/build.gradle
+          gradle assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk previous.apk
+          git restore app
+          gradle assembleDebug
+      - name: Verify upgrade and back gesture
+        run: |
+          timeout 180 bash -c 'until adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; do sleep 2; done'
+          adb shell input keyevent 82
+          adb shell svc wifi disable
+          adb shell svc data disable
+          node tests/android-upgrade.cjs
+      - if: failure()
+        run: |
+          tail -40 /tmp/emu.log || true
+          adb logcat -d -s AndroidRuntime ES_WebView | tail -50

@@ -27,7 +27,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v5
         with:
           gradle-version: '8.13'
-      - name: Start clean Android emulator
+      - name: Prepare clean Android emulator
         run: |
           sudo setfacl -m u:"$(whoami)":rw /dev/kvm
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$PATH"
@@ -39,15 +39,12 @@ jobs:
           sdkmanager "platforms;android-36" "build-tools;35.0.0" "emulator" "platform-tools" "$image"
           export ANDROID_AVD_HOME="$HOME/.android/avd"
           mkdir -p "$ANDROID_AVD_HOME"
-          echo no | avdmanager create avd -n test -k "$image" --force
+          echo no | avdmanager create avd --device pixel_4 -n test -k "$image" --force
           ini=$(find "$HOME" -name test.ini -path '*/avd/test.ini' -print -quit)
           test -f "$ini"
           export ANDROID_AVD_HOME="$(dirname "$ini")"
           emulator -list-avds | grep -w test
-          emulator -avd test -no-window -no-audio -no-snapshot -gpu swiftshader -no-boot-anim > /tmp/emu.log 2>&1 &
-          sleep 6
-          kill -0 "$!"
-          "$ANDROID_HOME/platform-tools/adb" devices
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
       - name: Build old and new debug packages with a shared key
         run: |
           cp -r before/app/src/main/assets/. app/src/main/assets/
@@ -59,7 +56,19 @@ jobs:
           gradle assembleDebug
       - name: Verify upgrade and back gesture
         run: |
-          timeout 180 bash -c 'until adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; do sleep 2; done'
+          gradle --stop
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          adb start-server
+          emulator -avd test -cores 2 -memory 3072 -no-window -no-audio -no-snapshot -gpu swiftshader -no-boot-anim > /tmp/emu.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" || true' EXIT
+          for i in {1..75}; do
+            kill -0 "$pid"
+            if adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; then break; fi
+            sleep 3
+          done
+          adb devices
+          adb shell getprop sys.boot_completed | grep -q 1
           adb shell input keyevent 82
           adb shell getprop ro.build.version.sdk
           adb shell svc wifi disable
